@@ -1,0 +1,346 @@
+// Product Venture (V1 baseline + V2 Etap A) + Customer Satisfaction (replaces NPS).
+// SQLite has no native enum type, so "enum-like" fields are String columns;
+// allowed values are validated with zod at the route layer (see src/lib and src/routes).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Shared
+// ---------------------------------------------------------------------------
+
+model AuditEvent {
+  id         String   @id @default(cuid())
+  entityType String
+  entityId   String
+  action     String
+  payload    String // JSON-encoded
+  actorName  String
+  occurredAt DateTime @default(now())
+
+  @@index([entityType, entityId])
+}
+
+model Period {
+  id        String   @id @default(cuid())
+  label     String // e.g. "2026-Q1"
+  type      String // MONTHLY | QUARTERLY | YEARLY
+  startDate DateTime
+  endDate   DateTime
+
+  productCosts    ProductCost[]
+  productRevenues ProductRevenue[]
+  accruals        RevenueShareAccrual[]
+
+  @@unique([label, type])
+}
+
+// ---------------------------------------------------------------------------
+// Product Venture — V1 baseline
+// ---------------------------------------------------------------------------
+
+model ProductPassport {
+  id               String   @id @default(cuid())
+  name             String
+  productOwnerName String
+  stage            String   @default("IDEA")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  stageTransitions ProductStageTransition[]
+  investments      OwnerInvestment[]
+  costs            ProductCost[]
+  revenues         ProductRevenue[]
+  revenueSharePlans RevenueSharePlan[]
+  accruals         RevenueShareAccrual[]
+}
+
+model ProductStageTransition {
+  id           String          @id @default(cuid())
+  productId    String
+  product      ProductPassport @relation(fields: [productId], references: [id])
+  fromStage    String
+  toStage      String
+  approverName String
+  evidenceNote String?
+  occurredAt   DateTime        @default(now())
+
+  @@index([productId])
+}
+
+model OwnerInvestment {
+  id                    String   @id @default(cuid())
+  productId             String
+  product               ProductPassport @relation(fields: [productId], references: [id])
+  expertOrVendorName    String
+  expenseCategory       String
+  requestedAmount       Float
+  preApprovalStatus     String   @default("PENDING") // PENDING | APPROVED | REJECTED
+  approvedLimit         Float?
+  lifecycleStage        String   @default("DRAFT") // V2 Etap A — Part 3
+  createdAt             DateTime @default(now())
+
+  reimbursement    ReimbursementRequest?
+  businessCase     InvestmentBusinessCase?
+  successCriteria  InvestmentSuccessCriterion[]
+  riskAssessment   InvestmentRiskAssessment?
+  stageTransitions InvestmentStageTransition[]
+  committeeReviews CommitteeReview[]
+  committeeDecision CommitteeDecision?
+
+  @@index([productId])
+}
+
+model ReimbursementRequest {
+  id            String          @id @default(cuid())
+  investmentId  String          @unique
+  investment    OwnerInvestment @relation(fields: [investmentId], references: [id])
+  status        String          @default("SUBMITTED") // SUBMITTED | APPROVED | REJECTED | REIMBURSED
+  actualAmount  Float?
+  submittedAt   DateTime        @default(now())
+  decidedAt     DateTime?
+  reimbursedAt  DateTime?
+}
+
+model ProductCost {
+  id          String          @id @default(cuid())
+  productId   String
+  product     ProductPassport @relation(fields: [productId], references: [id])
+  periodId    String
+  period      Period          @relation(fields: [periodId], references: [id])
+  category    String
+  amount      Float
+  description String?
+  incurredAt  DateTime        @default(now())
+
+  @@index([productId, periodId])
+}
+
+model ProductRevenue {
+  id                String          @id @default(cuid())
+  productId         String
+  product           ProductPassport @relation(fields: [productId], references: [id])
+  periodId          String
+  period            Period          @relation(fields: [periodId], references: [id])
+  amount            Float
+  // Part 7 extension fields — additive/nullable, included from day one
+  customerName      String?
+  contractReference String?
+  currency          String          @default("KZT")
+  recognizedDate    DateTime?
+  revenueType       String? // NEW | RECURRING | UPSELL | CROSS_SELL | ONE_TIME
+  createdAt         DateTime        @default(now())
+
+  @@index([productId, periodId])
+}
+
+model RevenueSharePlan {
+  id          String          @id @default(cuid())
+  productId   String
+  product     ProductPassport @relation(fields: [productId], references: [id])
+  baseType    String // GROSS_PROFIT | REVENUE | HYBRID
+  sharePercent Float
+  validFrom   DateTime
+  validTo     DateTime?
+
+  multiplierTiers ROIMultiplierTable[]
+  accruals        RevenueShareAccrual[]
+}
+
+model ROIMultiplierTable {
+  id                 String           @id @default(cuid())
+  revenueSharePlanId String
+  revenueSharePlan   RevenueSharePlan @relation(fields: [revenueSharePlanId], references: [id])
+  minROI             Float
+  maxROI             Float?
+  multiplier         Float
+  validFrom          DateTime
+  validTo            DateTime?
+
+  @@index([revenueSharePlanId])
+}
+
+model RevenueShareAccrual {
+  id                 String           @id @default(cuid())
+  revenueSharePlanId String
+  revenueSharePlan   RevenueSharePlan @relation(fields: [revenueSharePlanId], references: [id])
+  productId          String
+  product            ProductPassport  @relation(fields: [productId], references: [id])
+  periodId           String
+  period             Period           @relation(fields: [periodId], references: [id])
+  eligibleBase       Float
+  sharePercent       Float
+  multiplier         Float
+  accruedAmount      Float
+  calculationTrace   String // JSON-encoded
+  accruedAt          DateTime         @default(now())
+
+  @@index([productId, periodId])
+}
+
+// ---------------------------------------------------------------------------
+// Product Venture — V2 Etap A
+// ---------------------------------------------------------------------------
+
+model InvestmentBusinessCase {
+  id                       String          @id @default(cuid())
+  investmentId             String          @unique
+  investment               OwnerInvestment @relation(fields: [investmentId], references: [id])
+  problemStatement         String
+  businessHypothesis       String
+  expectedOutcome          String
+  valueProposition         String
+  expectedRevenue          Float
+  expectedOperationalCost  Float
+  expectedInvestmentCost   Float
+  expectedGrossProfit      Float
+  expectedROI              Float
+  expectedPaybackMonths    Float
+  decisionRationale        String
+  assumptions              String // JSON-encoded string[]
+  dependencies             String // JSON-encoded string[]
+  createdAt                DateTime        @default(now())
+}
+
+model InvestmentSuccessCriterion {
+  id           String          @id @default(cuid())
+  investmentId String
+  investment   OwnerInvestment @relation(fields: [investmentId], references: [id])
+  metricType   String // REVENUE | CUSTOMERS | TRANSACTIONS | CONVERSION | ROI | GROSS_PROFIT | PAYBACK | CUSTOM
+  targetValue  Float
+  unit         String
+  deadline     DateTime
+  actualValue  Float?
+
+  @@index([investmentId])
+}
+
+model InvestmentRiskAssessment {
+  id               String          @id @default(cuid())
+  investmentId     String          @unique
+  investment       OwnerInvestment @relation(fields: [investmentId], references: [id])
+  technicalRisk    String // LOW | MEDIUM | HIGH (or numeric 1-5 as string if WEIGHTED_NUMERIC)
+  marketRisk       String
+  financialRisk    String
+  operationalRisk  String
+  legalRisk        String
+  scoringModel     String          @default("ENUM_MAX") // ENUM_MAX | WEIGHTED_NUMERIC
+  overallRisk      String // computed, never set directly by client
+  assessedBy       String
+  assessedAt       DateTime        @default(now())
+}
+
+model RiskWeightConfig {
+  id       String    @id @default(cuid())
+  category String // TECHNICAL | MARKET | FINANCIAL | OPERATIONAL | LEGAL
+  weight   Float
+  validFrom DateTime
+  validTo   DateTime?
+}
+
+model InvestmentStageTransition {
+  id           String          @id @default(cuid())
+  investmentId String
+  investment   OwnerInvestment @relation(fields: [investmentId], references: [id])
+  fromStage    String
+  toStage      String
+  approverName String
+  evidenceNote String?
+  occurredAt   DateTime        @default(now())
+
+  @@index([investmentId])
+}
+
+model CommitteeReview {
+  id           String          @id @default(cuid())
+  investmentId String
+  investment   OwnerInvestment @relation(fields: [investmentId], references: [id])
+  reviewerName String
+  reviewerRole String
+  decision     String // APPROVE | REJECT | APPROVE_WITH_CONDITIONS | ABSTAIN
+  score        Float
+  comments     String?
+  conditions   String?
+  reviewDate   DateTime        @default(now())
+
+  @@index([investmentId])
+}
+
+model CommitteeDecision {
+  id               String          @id @default(cuid())
+  investmentId     String          @unique
+  investment       OwnerInvestment @relation(fields: [investmentId], references: [id])
+  finalDecision    String
+  aggregatedScore  Float
+  decisionMethod   String          @default("MAJORITY") // MAJORITY | WEIGHTED | UNANIMOUS | CHAIR_OVERRIDE
+  calculationTrace String // JSON-encoded
+  decidedAt        DateTime        @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Customer Satisfaction (replaces NPS)
+// ---------------------------------------------------------------------------
+
+model Customer {
+  id        String   @id @default(cuid())
+  name      String
+  createdAt DateTime @default(now())
+
+  feedback CustomerFeedback[]
+  weights  CustomerWeight[]
+}
+
+model SurveyCampaign {
+  id                     String   @id @default(cuid())
+  periodLabel            String // e.g. "2026-Q1"
+  status                 String   @default("DRAFT") // DRAFT | OPEN | CLOSED
+  expectedRespondentCount Int
+  participationStatus    String   @default("PENDING") // PENDING | COMPLETE | INCOMPLETE
+  approvedOverride       Boolean  @default(false)
+  createdBy              String
+  createdAt              DateTime @default(now())
+  closedAt               DateTime?
+
+  feedback CustomerFeedback[]
+}
+
+model CustomerFeedback {
+  id               String         @id @default(cuid())
+  customerId       String
+  customer         Customer       @relation(fields: [customerId], references: [id])
+  respondentId     String
+  respondentRole   String
+  surveyCampaignId String
+  surveyCampaign   SurveyCampaign @relation(fields: [surveyCampaignId], references: [id])
+  rating           Int // 1-5
+  comment          String?
+  submittedAt      DateTime       @default(now())
+  createdBy        String
+  deletedAt        DateTime?
+  correctionOfId   String?
+  correctionOf     CustomerFeedback? @relation("FeedbackCorrection", fields: [correctionOfId], references: [id])
+  corrections      CustomerFeedback[] @relation("FeedbackCorrection")
+
+  @@index([customerId, surveyCampaignId])
+  @@index([surveyCampaignId])
+}
+
+model CustomerWeight {
+  id        String    @id @default(cuid())
+  customerId String
+  customer  Customer  @relation(fields: [customerId], references: [id])
+  weight    Float
+  validFrom DateTime
+  validTo   DateTime?
+  status    String    @default("ACTIVE") // ACTIVE | SUPERSEDED
+  createdBy String
+  createdAt DateTime  @default(now())
+
+  @@index([customerId])
+}
